@@ -29,7 +29,7 @@ order is `docs/superpowers/plans/2026-11-14-sickbay.md`. Do not edit either to m
 ## The privacy scan
 
 - `.github/scripts/privacy_scan.py` and `tests/test_privacy_scan.py` are byte-for-byte copies from `SDNick484/jigs`
-  (blob `762c462` and `a2ab902`), keeping jigs' `privacy-scan: allow` line. Don't edit them here: change them in jigs
+  (blob `762c462` and `464c040`), keeping jigs' `privacy-scan: allow` line. Don't edit them here: change them in jigs
   and copy them again.
 - It checks patterns (addresses, emails, SteamIDs) and a denylist held in the `PRIVACY_DENYLIST` repository secret,
   over tracked and untracked-but-not-ignored files and over every commit's author, committer and message.
