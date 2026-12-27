@@ -1,0 +1,21 @@
+# Dependabot keeps the pinned action SHAs in .github/workflows/ and the versions in requirements.txt
+# and requirements-dev.txt current. Weekly and grouped: at most one PR per ecosystem on a Monday.
+# static/js/package.json declares no dependencies, so there is no npm entry.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      python:
+        patterns: ["*"]
