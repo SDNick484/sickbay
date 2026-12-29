@@ -15,7 +15,7 @@ data_dirs = ["/var/lib/sickbay"]
 # imported, and it is not append-only (a document can be deleted, or replaced by a newer version),
 # so a database put back without the files of the same moment could name documents that are gone.
 build = ["sh", "deploy/build.sh"]
-# A cold start takes about 1 second in the rehearsal, which prints it ("cold start"). The rest is
+# A cold start took 0.2 to 1.2 seconds in the rehearsal, which prints it ("cold start"). The rest is
 # margin for a busy host and a schema migration; it is also how long a release that cannot start
 # keeps the app down before the rollback begins.
 health_timeout_s = 30
