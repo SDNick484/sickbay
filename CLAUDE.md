@@ -13,7 +13,7 @@ order is `docs/superpowers/plans/2026-11-14-sickbay.md`. Do not edit either to m
 - No frontend framework, bundler or npm step. Native ES modules in `static/js/`.
 - The repository is public and generic: no personal names, dates, providers, hospitals, locations or real records, in files, commits, branch names or PR text. Generic names (Alex, Sam; Dr. Rivera, Dr. Chen), `example.com` emails, RFC 5737 addresses. All test data synthetic. Real portal downloads and credentials never enter the repository. `tests/test_hygiene.py` enforces the emails and the ZIPs, plus any strings in the git-ignored `tests/hygiene_denylist.txt`; the privacy scan (below) checks the rest it can.
 - Identity only from a verified `Cf-Access-Jwt-Assertion` whose email is in `ALLOWED_EMAILS`. No LAN role, ever. Development exception only with `DEV_EMAIL` set, a loopback address and none of `identity.CF_HEADERS`; the installer never writes `DEV_EMAIL`.
-- Default deny: every route answers 403 `{"error": "Forbidden"}` without identity, except `/healthz` (`ok`).
+- Default deny: every route answers 403 `{"error": "Forbidden"}` without identity, except `/healthz` (`{"status": "ok", "commit": <sha>}`, and never anything more).
 - Every non-GET/HEAD request needs header `X-Sickbay: 1` and a same-origin `Origin`; a JSON body unless the view is marked `@multipart` (then `multipart/form-data`).
 - Read bodies with `common.json_body()`, strings with `common.text()`, dates with `common.parse_date()`; bad shapes are 400 with a message a person can read. Never store non-finite numbers. Stone size is integer tenths of a mm.
 - `Cache-Control: no-store` on every `/api/` response and every file response. CSP with no inline scripts or styles and `frame-ancestors 'none'`; `nosniff`; `Referrer-Policy: no-referrer`.
@@ -292,6 +292,25 @@ Each task adds its notes under its own heading below and never edits another tas
 
 ### Task 14: deploy
 
+### Continuous deployment (ha-deploy's release mode)
+
+- The contract is `docs/contract.md` in `SDNick484/ha-deploy`; the README's "Continuous deployment" has the host side.
+  This section replaces two statements in Task 9's: the list of what ships is now in `deploy/build.sh`, and the
+  service's `export` line is in `deploy/sickbay.initd`.
+- `deploy/build.sh` is the one list of the app's files: `installer/build.sh` runs it too and adds only the init script,
+  the backup and `COMMIT`. A new top-level module or a file in `static/` ships by itself; a new directory the app needs
+  goes there.
+- A package goes in the installer's `apk add` and in `apk_packages` in `deploy/app.toml` (a test compares them).
+- `deploy/sickbay.initd` serves both layouts: `/opt/sickbay/current` when that link exists, `/opt/sickbay` otherwise.
+  Nothing else may assume the code is in `/opt/sickbay`, and the installer must leave an adopted app alone.
+- `ignore_paths` in `deploy/app.toml` are exact repo paths whose changes need no deploy. A new top-level file or
+  directory that no release ships goes there. Never list something the running app needs.
+- `/healthz` reads `COMMIT` beside the running code on every request. Never cache it or bake it in.
+- Snapshots copy all of `/var/lib/sickbay`: anything new there is one more thing that lives in two places. A schema
+  change must keep migrating at start; a deploy that fails is rolled back with the data of the moment before it.
+- `deploy/rehearse.sh` (CI job `release`, the name the host's registry waits for) runs the real deployer, pinned by
+  commit, against `HEAD`. Its markers are made up; keep it that way. It needs a full clone, not a git worktree.
+
 ## File structure
 
 ```
@@ -312,7 +331,7 @@ static/           index.html, style.css, print.css, manifest.json, icon.svg
 static/js/        main (router), core, api, home, event, timeline, summary, settings, importer, suggestions
 installer/        setup-head.sh, build.sh
 ops/              sickbay-backup
-deploy/           deploy.env.example
+deploy/           deploy.env.example, app.toml (ha-deploy's manifest), build.sh (what ships), sickbay.initd, rehearse.sh
 tools/            import_check.py (Task 13; prints structure only)
 tests/            conftest.py, ccda_build.py (synthetic C-CDA builder), one test file per module
 .github/          workflows/ci.yml, scripts/privacy_scan.py
@@ -365,8 +384,10 @@ python -m pytest -q && ruff check && python .github/scripts/privacy_scan.py
 ```
 
 Once they exist, also `for f in static/js/*.js; do node --check "$f"; done`, `node --test tests/*.test.mjs` and
-`shellcheck -s sh installer/*.sh ops/sickbay-backup`.
+`shellcheck -s sh installer/*.sh ops/sickbay-backup deploy/*.sh`. After a change to `deploy/`, `installer/` or the
+service, commit it and run `deploy/rehearse.sh` in a container too (its header says how).
 
 CI (`.github/workflows/ci.yml`) runs pytest on Python 3.12 and the latest Python, pytest on Alpine's `py3-*`
 packages (with the `sqlite3` CLI and `tar` for the backup tests), `ruff check`, `node --check`, `node --test`,
-`shellcheck -s sh` (the last three skip until their files exist) and the privacy scan over files and every commit.
+`shellcheck -s sh` (the last three skip until their files exist), `deploy/rehearse.sh` (job `release`) and the privacy
+scan over files and every commit.

@@ -4,6 +4,7 @@ in one section per task; route-free logic lives in sibling modules that take a s
 Each task adds its routes under its own `# --- Task N` heading below and never edits another task's section."""
 import logging
 import os
+import re
 from urllib.parse import urlparse
 
 from flask import Flask, g, jsonify, request
@@ -126,9 +127,26 @@ def http_error(e):
 
 # ---------------------------------------------------------------- routes
 # --- Task 1: scaffold
+COMMIT_FILE = os.path.join(settings.BASE, "COMMIT")  # beside this code: written by ha-deploy or installer/build.sh
+
+
+def deployed_commit():
+    """The commit this code was deployed from: the first line of COMMIT, a full SHA in lowercase hex. None when the
+    file is absent (a development tree) or holds anything else. Read on every request, never cached."""
+    try:
+        with open(COMMIT_FILE, "rb") as f:
+            line = f.read(100).split(b"\n", 1)[0]
+    except OSError:
+        return None
+    return line.decode("ascii") if re.fullmatch(rb"[0-9a-f]{40}", line) else None
+
+
 @app.get("/healthz")
 def healthz():
-    return app.response_class("ok", mimetype="text/plain")
+    """Open to anyone who reaches the port, so it holds these two fields and nothing else. ha-deploy compares `commit`
+    with the one it deployed."""
+    commit = deployed_commit()
+    return jsonify(status="ok", **({"commit": commit} if commit else {}))
 
 
 @app.get("/api/me")

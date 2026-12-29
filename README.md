@@ -82,6 +82,89 @@ installer never does.
 Check from another machine on the LAN that `http://<container-ip>:8774` is refused at the socket, and that a third
 email is refused by Access.
 
+## Continuous deployment
+
+Optional. The installer is how Sickbay gets onto a host. After that,
+[ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode can deploy every green merge to `main` by itself.
+A release is built without root into `/opt/sickbay/releases/<commit>`, and `/opt/sickbay/current` points at the running
+one. Before each deploy the deployer snapshots `/var/lib/sickbay`. After it, `/healthz` must report the commit that was
+deployed, or the previous release and the snapshot are put back.
+
+What the deployer reads from this repository:
+
+- `deploy/app.toml`: the manifest (service, packages, data directory).
+- `deploy/build.sh`: the list of files the app runs on. `installer/build.sh` uses the same list.
+- `deploy/sickbay.initd`: the init script. The installer installs the same file. It runs the code in
+  `/opt/sickbay/current` when that link exists, and in `/opt/sickbay` otherwise. Settings stay in
+  `/etc/conf.d/sickbay` either way.
+- `/healthz`, on loopback and without a login: `{"status": "ok", "commit": "<sha>"}` and nothing else. The commit is
+  the first line of the `COMMIT` file beside the running code, and is left out when there is none. The installer writes
+  that file too, unless it was built outside git or with uncommitted changes.
+
+### Where the records live then
+
+Each snapshot is a full copy of the health records, the database and the attached files, in
+`/var/backups/ha-deploy/sickbay/`. That is a second place they live, beside `/var/backups/sickbay`, and it needs the
+same care: only root can read it, and any off-site copy of it holds the records.
+
+- The deployer keeps the newest 5 snapshots, and the first one of each of the last 7 days: 12 at most. (Its older
+  versions keep 5.) It removes old ones only when it takes a new one, so a record deleted in the app stays in the
+  snapshots until later deploys have pushed them out.
+- Nothing is left out (`snapshot_exclude` is not set). Uploaded and imported documents cannot be made again, and a
+  database put back without the files of the same moment could name documents that are gone. If `files/` ever grows too
+  large for this, add `/var/lib/sickbay/files` to `snapshot_exclude`: the nightly backup alone would then cover it.
+- `ha-deploy run sickbay rollback` puts the data back as it was at the last deploy, so entries made since then are no
+  longer in the app. They are snapshotted first.
+- Uninstalling Sickbay does not remove the snapshots.
+
+### Adopting an installed app
+
+On a host that already runs ha-deploy and has Sickbay installed with its installer:
+
+1. Merge to `main`, and wait for CI on `main` to pass.
+2. Clone the repository as `deploy`:
+
+   ```sh
+   su -s /bin/sh deploy -c 'git clone https://github.com/<owner>/sickbay /srv/apps/sickbay'
+   ```
+
+3. As root, `vim /etc/ha-deploy/projects.conf` and add one line. The port is the host's own: use the `SICKBAY_PORT` in
+   `/etc/conf.d/sickbay`.
+
+   ```
+   sickbay name="Sickbay" mode=release repo=<owner>/sickbay src=/srv/apps/sickbay dest=/opt/sickbay service=sickbay user=sickbay health=http://127.0.0.1:<port>/healthz checks="release"
+   ```
+
+4. Check the manifest against that line, then reload:
+
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy manifest-check /srv/apps/sickbay/deploy/app.toml --project sickbay'
+   rc-service ha-deploy reload
+   ```
+
+5. Adopt, and watch each step. If `wget -qO- http://127.0.0.1:<port>/healthz` shows no commit, the install is older than
+   this or was not built from a commit: add `--sha <the commit now installed>`. That commit must contain
+   `deploy/app.toml`. If it does not, build and run the installer from the current `main` first.
+
+   ```sh
+   su -s /bin/sh deploy -c 'ha-deploy adopt sickbay'
+   ```
+
+6. Check that `/healthz` shows the commit, and that `rc-update show default` lists `sickbay`.
+7. Later, once it has run like this for a while, remove what the installer left in `/opt/sickbay`: everything except
+   `releases/` and `current`.
+
+From then on, upgrades come from merges. Running the installer again leaves the app, its init script, and the running
+service alone: it only adds missing settings and installs the nightly backup. `ops/sickbay-backup` runs as root, so the
+deployer does not manage it: run a new installer when it changes.
+
+`deploy/rehearse.sh` runs all of this with the real deployer in an Alpine container (the CI job `release`). From a full
+clone, not a git worktree:
+
+```sh
+docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
+```
+
 ## Backups and restore
 
 `ops/sickbay-backup` is installed as `/etc/periodic/daily/sickbay-backup` and runs nightly as root. It takes a SQLite
@@ -109,4 +192,5 @@ rm -rf /tmp/restore
 To check an archive without touching the live data, unpack it into a scratch folder and open it with
 `sqlite3 /tmp/restore/sickbay.db 'PRAGMA integrity_check;'`.
 
-`/var/backups/sickbay` is the one folder an off-site copy needs. Backups stay on the container until you set that up.
+`/var/backups/sickbay` is the one folder an off-site copy needs. With ha-deploy, its snapshots are further full copies
+(see "Where the records live then"). Backups stay on the container until you set that up.

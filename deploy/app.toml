@@ -1,0 +1,31 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL and the pins this file must stay inside are in the deploy host's own registry.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "sickbay"
+services = ["sickbay"]
+# The same list as the `apk add` in installer/setup-head.sh (tests/test_release_static.py compares
+# them): the app runs on Alpine's own gunicorn and Python packages, so a release holds no venv.
+apk_packages = ["python3", "py3-flask", "py3-gunicorn", "py3-jwt", "py3-cryptography", "sqlite", "tar", "ca-certificates"]
+# sickbay.db and files/ (the attached documents). HEALTH RECORDS: every snapshot of this directory
+# is another full copy of them, in the deployer's root-only backup directory (see the README).
+data_dirs = ["/var/lib/sickbay"]
+# No snapshot_exclude: nothing here can be made again. files/ holds what people uploaded or
+# imported, and it is not append-only (a document can be deleted, or replaced by a newer version),
+# so a database put back without the files of the same moment could name documents that are gone.
+build = ["sh", "deploy/build.sh"]
+# A cold start took 0.2 to 1.2 seconds in the rehearsal, which prints it ("cold start"). The rest is
+# margin for a busy host and a schema migration; it is also how long a release that cannot start
+# keeps the app down before the rollback begins.
+health_timeout_s = 30
+# Changes to these alone don't change what runs, so they don't need a deploy. ops/ is here because
+# no release ships it (see below), and requirements.txt because the packages come from apk.
+ignore_paths = [".env.example", ".github", ".gitignore", "CLAUDE.md", "README.md", "deploy/deploy.env.example", "deploy/rehearse.sh", "docs", "installer", "ops", "requirements-dev.txt", "requirements.txt", "ruff.toml", "tests"]
+
+# No migrate: the app creates and migrates its schema when it starts (app.init_db).
+# No [[cron]]: the nightly ops/sickbay-backup runs as root, and a job from this file would run as
+# the service user, so it stays the copy the installer puts in /etc/periodic/daily. To update that
+# copy, run a new installer.
+[init_scripts]
+sickbay = "deploy/sickbay.initd"

@@ -3,7 +3,8 @@
 #   sh installer/build.sh
 # Household defaults come from deploy/deploy.env (git-ignored; see deploy/deploy.env.example). Without it nothing
 # is baked in. DEPLOY_ENV=<file> reads another file.
-# Every top-level *.py ships, found by glob, so a new module needs no edit here. static/ ships when it exists.
+# The app's own files come from deploy/build.sh, the one list of what ships, which ha-deploy's release mode builds
+# with too. This adds what only an install by hand needs: the init script, the nightly backup, and COMMIT.
 set -eu
 cd "$(dirname "$0")/.."
 ENV_FILE=${DEPLOY_ENV:-deploy/deploy.env}
@@ -11,13 +12,26 @@ STAGE=$(mktemp -d /tmp/sickbay-stage.XXXXXX 2>/dev/null || mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p dist "$STAGE/sickbay"
 
-for f in *.py; do
-  [ -f "$f" ] || { echo "No top-level *.py files found."; exit 1; }
-  cp "$f" "$STAGE/sickbay/"
+HADEPLOY_OUT="$STAGE/sickbay" sh deploy/build.sh
+for f in deploy/sickbay.initd ops/sickbay-backup; do
+  [ -f "$f" ] || { echo "$f is missing."; exit 1; }
+  mkdir -p "$STAGE/sickbay/$(dirname "$f")" && cp "$f" "$STAGE/sickbay/$f"
 done
-[ -d static ] && cp -r static "$STAGE/sickbay/static"
-[ -f ops/sickbay-backup ] || { echo "ops/sickbay-backup is missing."; exit 1; }
-mkdir -p "$STAGE/sickbay/ops" && cp ops/sickbay-backup "$STAGE/sickbay/ops/"
+
+# COMMIT: what this build is, for /healthz and `ha-deploy adopt`, in the form ha-deploy writes into a release: the full
+# SHA, then owner/name of a GitHub origin (else an empty line). A build with uncommitted changes is no commit, so it
+# gets no file, and /healthz then reports none.
+if HASH=$(git rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null) && [ -z "$(git rev-parse --show-prefix)" ]; then
+  CHANGES=$(git status --porcelain -- ':(glob)*.py' static ops installer deploy)
+  if [ -n "$CHANGES" ]; then
+    echo "warning: uncommitted changes in what ships: no COMMIT in the installer, so /healthz will report no commit." >&2
+  else
+    REPO=$(git config --get remote.origin.url 2>/dev/null | sed -n 's#^.*github\.com[:/]\([^/]*/[^/]*\)$#\1#p' | sed 's/\.git$//' | grep -E '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$' || true)
+    printf '%s\n%s\n' "$HASH" "$REPO" > "$STAGE/sickbay/COMMIT"
+  fi
+else
+  echo "warning: not a git checkout: no COMMIT in the installer, so /healthz will report no commit." >&2
+fi
 
 # Clean cache directories portably (avoid find -exec + which BusyBox find can reject)
 find "$STAGE" \( -name __pycache__ -o -name .pytest_cache \) -exec rm -rf {} \; 2>/dev/null || true

@@ -1,0 +1,28 @@
+#!/sbin/openrc-run
+# OpenRC service for Sickbay. Installed as /etc/init.d/sickbay by the installer
+# (installer/setup-head.sh) and by ha-deploy's release mode (deploy/app.toml).
+# Settings live in /etc/conf.d/sickbay, which OpenRC loads before this file.
+name="sickbay"
+description="Sickbay (Flask + gunicorn, loopback only)"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=600
+command="/usr/bin/gunicorn"
+command_user="sickbay"
+output_log="/var/log/sickbay.log"
+error_log="/var/log/sickbay.log"
+
+depend() { need net; after firewall; }
+
+start_pre() {
+  : ${SICKBAY_PORT:=8774}
+  # Under ha-deploy's release mode the code is the release that /opt/sickbay/current points at; after a plain
+  # install it is in /opt/sickbay itself. A current that points nowhere must fail to start, not fall back to
+  # whatever an old install left there: that code could be older than the database. So test the link, not its target.
+  if [ -L /opt/sickbay/current ]; then app_dir=/opt/sickbay/current; else app_dir=/opt/sickbay; fi
+  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${SICKBAY_PORT} --chdir ${app_dir} --error-logfile /var/log/sickbay.log app:app"
+  export HOME=/var/lib/sickbay DATA_DIR=/var/lib/sickbay
+  export SICKBAY_PORT ALLOWED_EMAILS USERS CF_TEAM_DOMAIN CF_AUD APP_NAME MAX_UPLOAD_MB
+  checkpath -f -o sickbay:sickbay -m 0640 /var/log/sickbay.log
+}

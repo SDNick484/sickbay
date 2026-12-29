@@ -26,8 +26,7 @@ def _walk():
 
 def test_healthz_is_open_and_bare(client):
     r = client.get("/healthz", environ_base={"REMOTE_ADDR": LAN_IP})
-    assert r.status_code == 200 and r.get_data(as_text=True) == "ok"
-    assert r.mimetype == "text/plain"
+    assert (r.status_code, r.get_json()) == (200, {"status": "ok"})  # and `commit`: tests/test_healthz.py
 
 
 def test_every_rule_is_forbidden_without_identity(client):

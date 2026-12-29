@@ -10,6 +10,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKER = "__PAYLOAD_BELOW__"
 HEAD = os.path.join(ROOT, "installer", "setup-head.sh")
+INITD = os.path.join(ROOT, "deploy", "sickbay.initd")
 
 
 def build(cwd=ROOT, env=None):
@@ -30,7 +31,8 @@ def payload_names(installer):
 
 def mini_repo(tmp_path, static=False, deploy_env=None):
     """A copy of the build inputs with stand-in modules, so build.sh can be tried with and without static/."""
-    for name in ("installer/build.sh", "installer/setup-head.sh", "ops/sickbay-backup"):
+    for name in ("installer/build.sh", "installer/setup-head.sh", "ops/sickbay-backup", "deploy/build.sh",
+                 "deploy/sickbay.initd"):
         os.makedirs(tmp_path / os.path.dirname(name), exist_ok=True)
         shutil.copy(os.path.join(ROOT, name), tmp_path / name)
     for name in ("app.py", "zzz_later_module.py"):
@@ -50,14 +52,28 @@ def head_text():
         return f.read()
 
 
+def initd_text():
+    with open(INITD) as f:
+        return f.read()
+
+
+def payload_file(installer, name):
+    """The content of one file in the payload; None when it is not there."""
+    script = f"sed -n '/^{MARKER}$/,$p' \"$1\" | tail -n +2 | base64 -d | tar -xzOf - \"$2\""
+    r = subprocess.run(["sh", "-c", script, "sh", installer, name], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
 def test_build_produces_valid_installer():
     build()
     subprocess.run(["sh", "-n", "dist/setup-sickbay.sh"], cwd=ROOT, check=True)
+    subprocess.run(["sh", "-n", INITD], check=True)
 
 
 def test_installer_binds_loopback_never_sets_dev_email():
-    head = head_text()
-    assert "127.0.0.1:${SICKBAY_PORT}" in head and "0.0.0.0" not in head and "DEV_EMAIL" not in head
+    assert "--bind 127.0.0.1:${SICKBAY_PORT} " in initd_text()
+    for text in (head_text(), initd_text()):
+        assert "0.0.0.0" not in text and "DEV_EMAIL" not in text
     build()
     with open(built_path()) as f:
         built = f.read()
@@ -76,7 +92,7 @@ def test_every_setting_in_env_example_and_installer():
         deploy_example = f.read()
     head = head_text()
     installer_settings = set(re.findall(r'^add_setting "\$CONF" ([A-Z_]+) ', head, re.M))
-    exported = set(head.split("  export SICKBAY_PORT", 1)[1].split("\n", 1)[0].split()) | {"SICKBAY_PORT"}
+    exported = set(initd_text().split("  export SICKBAY_PORT", 1)[1].split("\n", 1)[0].split()) | {"SICKBAY_PORT"}
     for name in names:
         assert re.search(rf"^{name}=", env_example, re.M), f"{name} missing from .env.example"
         assert name in installer_settings, f"{name} missing from the installer's settings list"
@@ -93,7 +109,7 @@ def test_payload_ships_every_top_level_py_and_static():
     assert modules, "no modules found"
     missing = {f"sickbay/{m}" for m in modules} - shipped
     assert not missing, f"not shipped: {sorted(missing)}"
-    assert "sickbay/ops/sickbay-backup" in shipped
+    assert {"sickbay/ops/sickbay-backup", "sickbay/deploy/sickbay.initd"} <= shipped
     if os.path.isdir(os.path.join(ROOT, "static")):
         assert any(n.startswith("sickbay/static/") for n in shipped)
     assert not any("__pycache__" in n or n.startswith("sickbay/tests") for n in shipped)
@@ -115,7 +131,7 @@ def test_build_ships_new_modules_by_glob_and_static_only_when_present(tmp_path):
 
 def test_default_port_is_8774():
     head = head_text()
-    assert "DEFAULT_PORT=8774" in head and ": ${SICKBAY_PORT:=8774}" in head
+    assert "DEFAULT_PORT=8774" in head and ": ${SICKBAY_PORT:=8774}" in initd_text()
     with open(os.path.join(ROOT, "settings.py")) as f:
         assert '_int("SICKBAY_PORT", 8774, 1)' in f.read()
     with open(os.path.join(ROOT, ".env.example")) as f:
@@ -130,7 +146,8 @@ def test_names_paths_and_packages():
     assert "apk add --no-cache python3 py3-flask py3-gunicorn py3-jwt py3-cryptography sqlite tar ca-certificates" in head
     assert 'chmod 600 "$CONF"; chown root:root "$CONF"' in head and 'chmod 750 "$DATA_DIR"' in head
     assert 'chmod 700 "$BACKUP_DIR"' in head and 'mkdir -p "$DATA_DIR/files"' in head
-    assert 'install -m 755 "$APP_DIR/ops/sickbay-backup" "$BACKUP_JOB"' in head
+    assert 'install -m 755 "$PAYLOAD/ops/sickbay-backup" "$BACKUP_JOB"' in head
+    assert 'install -m 755 "$PAYLOAD/deploy/sickbay.initd" "$INITD"' in head
 
 
 def test_uninstall_keeps_data_config_and_backups():
@@ -169,3 +186,47 @@ def test_a_mistyped_installer_argument_is_refused():
         r = subprocess.run(["sh", "-c", "set -eu\nUNINSTALL=\n" + block + "echo ok", "sh", *args],
                            capture_output=True, text=True)
         assert r.returncode == status, (args, r.stdout, r.stderr)
+
+
+def git(repo, *args):
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    return subprocess.run(["git", "-c", "user.name=Alex", "-c", "user.email=alex@example.com", *args], cwd=repo,
+                          check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("origin, second_line", [
+    ("https://github.com/example/sickbay.git", "example/sickbay"), ("https://github.com/example/sickbay", "example/sickbay"),
+    ("https://git.example.com/example/sickbay", ""), (None, "")])
+def test_payload_names_the_commit_it_was_built_from(tmp_path, origin, second_line):
+    repo = mini_repo(tmp_path)
+    git(repo, "init", "-q")
+    if origin:
+        git(repo, "remote", "add", "origin", origin)
+    (tmp_path / ".gitignore").write_text("dist/\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "one")
+    build(repo)
+    assert payload_file(built_path(repo), "sickbay/COMMIT") == f"{git(repo, 'rev-parse', 'HEAD')}\n{second_line}\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+@pytest.mark.parametrize("change", ["app.py", "a_new_module.py", "installer/setup-head.sh", "deploy/sickbay.initd"])
+def test_a_build_with_uncommitted_changes_names_no_commit(tmp_path, change):
+    """It is not the commit HEAD names, and `ha-deploy adopt` would believe it."""
+    repo = mini_repo(tmp_path)
+    git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "one")
+    with open(os.path.join(repo, change), "a") as f:
+        f.write("# changed\n")
+    r = build(repo)
+    assert "uncommitted changes" in r.stderr
+    assert "sickbay/COMMIT" not in payload_names(built_path(repo))
+
+
+def test_a_build_outside_git_names_no_commit(tmp_path):
+    repo = mini_repo(tmp_path)
+    r = build(repo, env={"GIT_CEILING_DIRECTORIES": os.path.dirname(repo)})
+    assert "not a git checkout" in r.stderr
+    assert "sickbay/COMMIT" not in payload_names(built_path(repo))
