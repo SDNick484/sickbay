@@ -3,6 +3,8 @@
 # tarball after the __PAYLOAD_BELOW__ line at the end of this file.
 # Re-runnable: replaces /opt/sickbay, keeps /var/lib/sickbay and /etc/conf.d/sickbay, and only adds settings
 # that are missing from the config.
+# On a host where ha-deploy's release mode deploys the app (/opt/sickbay/current exists) it leaves the app, its init
+# script and the running service alone: it only adds missing settings and installs the nightly backup.
 #
 #   sh setup-sickbay.sh                        install / upgrade
 #   SICKBAY_PORT=8775 sh setup-sickbay.sh      first install on another port
@@ -43,6 +45,11 @@ if [ -n "$UNINSTALL" ]; then
   exit 0
 fi
 
+# Under ha-deploy's release mode (deploy/app.toml) the code is /opt/sickbay/releases/<sha>, with /opt/sickbay/current
+# pointing at the running one, and upgrades come from merges to main.
+RELEASE=
+[ -L "$APP_DIR/current" ] && RELEASE=1
+
 conf_val() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n1 | tr -d "\"'"; }
 
 # An existing install keeps its port.
@@ -53,9 +60,11 @@ case "$PORT" in ""|*[!0-9]*) echo "SICKBAY_PORT must be a number."; exit 1 ;; es
 echo "==> Installing packages"
 apk add --no-cache python3 py3-flask py3-gunicorn py3-jwt py3-cryptography sqlite tar ca-certificates >/dev/null
 
-rc-service "$NAME" stop >/dev/null 2>&1 || true
-if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
-  echo "Port $PORT is already in use by something else. Re-run with SICKBAY_PORT=<free port>."; exit 1
+if [ -z "$RELEASE" ]; then
+  rc-service "$NAME" stop >/dev/null 2>&1 || true
+  if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
+    echo "Port $PORT is already in use by something else. Re-run with SICKBAY_PORT=<free port>."; exit 1
+  fi
 fi
 
 echo "==> Creating user and folders"
@@ -65,13 +74,19 @@ id "$SVC_USER" >/dev/null 2>&1 || adduser -S -D -H -h "$DATA_DIR" -s /sbin/nolog
 mkdir -p "$DATA_DIR/files" "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
-echo "==> Unpacking app to $APP_DIR"
 TMP=$(mktemp -d /tmp/sickbay-tmp.XXXXXX 2>/dev/null || mktemp -d)
 sed -n '/^__PAYLOAD_BELOW__$/,$p' "$0" | tail -n +2 | base64 -d | ( cd "$TMP" && tar -xzf - )
-rm -rf "$APP_DIR.new" && mv "$TMP/sickbay" "$APP_DIR.new"
-rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
-mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old" "$TMP"
-chown -R root:root "$APP_DIR"
+if [ -n "$RELEASE" ]; then
+  echo "==> $APP_DIR/current exists: the app is deployed by ha-deploy, so $APP_DIR is left as it is"
+  PAYLOAD=$TMP/sickbay  # only the backup job is installed from it
+else
+  echo "==> Unpacking app to $APP_DIR"
+  rm -rf "$APP_DIR.new" && mv "$TMP/sickbay" "$APP_DIR.new"
+  rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
+  mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old"
+  chown -R root:root "$APP_DIR"
+  PAYLOAD=$APP_DIR
+fi
 chown -R "$SVC_USER:$SVC_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 
@@ -93,38 +108,24 @@ add_setting "$CONF" MAX_UPLOAD_MB "${MAX_UPLOAD_MB:-25}" "Largest upload in MB"
 chmod 600 "$CONF"; chown root:root "$CONF"
 
 # ---------------------------------------------------------------- service
-cat > "$INITD" <<'EOF'
-#!/sbin/openrc-run
-name="sickbay"
-description="Sickbay (Flask + gunicorn, loopback only)"
-supervisor="supervise-daemon"
-respawn_delay=5
-respawn_max=10
-respawn_period=600
-command="/usr/bin/gunicorn"
-command_user="sickbay"
-output_log="/var/log/sickbay.log"
-error_log="/var/log/sickbay.log"
-
-depend() { need net; after firewall; }
-
-start_pre() {
-  : ${SICKBAY_PORT:=8774}
-  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${SICKBAY_PORT} --chdir /opt/sickbay --error-logfile /var/log/sickbay.log app:app"
-  export HOME=/var/lib/sickbay DATA_DIR=/var/lib/sickbay
-  export SICKBAY_PORT ALLOWED_EMAILS USERS CF_TEAM_DOMAIN CF_AUD APP_NAME MAX_UPLOAD_MB
-  checkpath -f -o sickbay:sickbay -m 0640 /var/log/sickbay.log
-}
-EOF
-chmod 755 "$INITD"
+# The tracked init script (deploy/sickbay.initd). Under release mode ha-deploy installs it from the release.
+[ -n "$RELEASE" ] || install -m 755 "$PAYLOAD/deploy/sickbay.initd" "$INITD"
 
 echo "==> Installing the nightly backup"
 mkdir -p /etc/periodic/daily
-install -m 755 "$APP_DIR/ops/sickbay-backup" "$BACKUP_JOB"
+install -m 755 "$PAYLOAD/ops/sickbay-backup" "$BACKUP_JOB"
+rm -rf "$TMP"
 rc-update add crond default >/dev/null 2>&1 || true
 rc-service crond start >/dev/null 2>&1 || true
 
 rc-update add "$NAME" default >/dev/null 2>&1 || true
+if [ -n "$RELEASE" ]; then
+  echo
+  echo "Sickbay is deployed by ha-deploy ($APP_DIR/current -> $(readlink "$APP_DIR/current")): this run only added missing"
+  echo "settings and installed the nightly backup. The service was not restarted. Upgrades come from merges to main."
+  [ -n "${ADDED:-}" ] && echo "Settings added to $CONF:$ADDED (then: rc-service $NAME restart)"
+  exit 0
+fi
 rc-service "$NAME" start >/dev/null 2>&1 || true
 
 echo "==> Waiting for the app"
